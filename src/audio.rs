@@ -6,10 +6,7 @@ pub struct AudioSystem {
     _stream: OutputStream,
     stream_handle: rodio::OutputStreamHandle,
     music_sink: Sink,
-
-    // Timer global para todos los efectos de sonido
     sound_timer: f32,
-    // Tiempo de espera: duración del sonido (~2s) + pausa (2s) = 4s
     sound_wait_time: f32,
 }
 
@@ -17,25 +14,21 @@ impl AudioSystem {
     pub fn new() -> Self {
         println!("Initializing audio system with rodio...");
 
-        // Inicializar stream de audio
         let (_stream, stream_handle) = OutputStream::try_default()
             .expect("Failed to initialize audio output");
 
-        // Crear sink para música (loop continuo)
         let music_sink = Sink::try_new(&stream_handle).unwrap();
 
-        // Cargar música ambiente
         if let Ok(file) = File::open("assets/music/vhs_white_noise.mp3") {
             let source = Decoder::new(BufReader::new(file)).unwrap();
             music_sink.append(source.repeat_infinite());
             music_sink.set_volume(0.3);
-            music_sink.pause(); // Iniciar pausado
+            music_sink.pause();
             println!("✓ Loaded: vhs_white_noise.mp3");
         } else {
             println!("✗ Could not load vhs_white_noise.mp3");
         }
 
-        // Verificar que existan los sonidos
         for i in 1..=5 {
             let path = format!("assets/sounds/scan{}.mp3", i);
             if File::open(&path).is_ok() {
@@ -56,7 +49,7 @@ impl AudioSystem {
             stream_handle,
             music_sink,
             sound_timer: 0.0,
-            sound_wait_time: 4.0, // 2s de sonido + 2s de pausa
+            sound_wait_time: 4.0,
         }
     }
 
@@ -71,17 +64,13 @@ impl AudioSystem {
         let is_very_close = distance_to_entity < 2.5;
         let is_close = distance_to_entity < 8.0;
 
-        // Solo reproducir si ha pasado suficiente tiempo desde el último sonido
-        // Esto garantiza: duración del sonido + 2s de pausa entre sonidos
         if self.sound_timer >= self.sound_wait_time {
             if is_very_close {
-                // Muy cerca: reproducir "found" (dura ~4s)
                 self.play_found();
-                self.sound_timer = -2.0; // -2s extra porque found dura el doble
+                self.sound_timer = -2.0;
             } else if is_close {
-                // Cerca: reproducir scan aleatorio (dura ~2s)
                 self.play_random_scan(distance_to_entity, time);
-                self.sound_timer = 0.0; // Resetear timer global
+                self.sound_timer = 0.0;
             }
         }
     }

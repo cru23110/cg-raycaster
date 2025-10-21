@@ -36,21 +36,17 @@ fn main() {
 
     rl.set_target_fps(60);
 
-    // Intentar cargar maze.txt
     let maze = match Maze::load_from_file("maze.txt") {
         Ok(m) => m,
         Err(e) => {
             eprintln!("Error loading maze: {}", e);
-            // Crear maze de prueba si no existe
             create_test_maze()
         }
     };
 
-    // Encontrar posición inicial válida
     let (start_x, start_y) = find_start_position(&maze);
     let mut player = Player::new(start_x, start_y, 0.0);
 
-    // Crear entidad en posición diferente al jugador
     let (entity_x, entity_y) = find_entity_position(&maze, start_x, start_y);
     let mut entity = Entity::new(entity_x, entity_y);
 
@@ -79,14 +75,13 @@ fn main() {
                 player.update(&maze, &rl, delta);
                 entity.update(&maze, delta);
 
-                // Calcular distancia entre jugador y entidad
                 let distance = entity.distance_to(player.pos);
 
                 let time = rl.get_time() as f32;
                 audio_system.update(delta, distance, time);
                 post_fx.update(delta);
+                post_fx.set_entity_distance(distance);
 
-                // Verificar condición de victoria (simplemente salir)
                 if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
                     game_state = GameState::Win;
                     win_timer = 0.0;
@@ -105,7 +100,6 @@ fn main() {
         }
 
         let mut d = rl.begin_drawing(&thread);
-
         d.clear_background(Color::BLACK);
 
         match game_state {
@@ -114,10 +108,10 @@ fn main() {
             }
             GameState::Playing => {
                 render_3d_view(&player, &maze, &mut framebuffer);
-                render_entity(&player, &entity, &mut framebuffer);
-                // post_fx::apply_effects(&mut framebuffer, &post_fx); // Temporalmente desactivado para mejor FPS
+                render_entity(&player, &entity, &mut framebuffer, &maze);
+                post_fx::apply_effects(&mut framebuffer, &post_fx);
                 framebuffer.render(&mut d, &thread);
-                draw_hud(&mut d, player.pos);
+                draw_hud(&mut d, &player, &maze, &entity);
             }
             GameState::Win => {
                 draw_win_screen(&mut d, win_timer);
@@ -136,37 +130,29 @@ fn main() {
 }
 
 fn render_3d_view(player: &Player, maze: &Maze, framebuffer: &mut Framebuffer) {
-    framebuffer.clear(Color::new(20, 20, 25, 255)); // Fondo oscuro
+    framebuffer.clear(Color::new(20, 20, 25, 255));
 
     let fov = player.fov;
     let start_angle = player.angle - fov / 2.0;
 
     for x in 0..framebuffer.width {
         let ray_angle = start_angle + (x as f32 / framebuffer.width as f32) * fov;
-
-        // Lanzar rayo
         let hit = cast_ray::cast_ray(player.pos, ray_angle, maze, MAX_RAY_DISTANCE);
 
         if hit.hit {
-            // Corregir distancia para evitar efecto fisheye
             let corrected_distance = hit.distance * (ray_angle - player.angle).cos();
 
-            // Calcular altura de pared
             let wall_height = if corrected_distance > 0.1 {
                 (framebuffer.height as f32 / corrected_distance) as i32
             } else {
                 framebuffer.height as i32
             };
 
-            // Calcular color basado en tipo de pared
             let color = get_wall_color(hit.wall_type);
-
-            // Aplicar iluminación por distancia
             let distance_factor = (MAX_RAY_DISTANCE - corrected_distance.min(MAX_RAY_DISTANCE))
                 / MAX_RAY_DISTANCE;
             let lit_color = apply_distance_lighting(color, distance_factor);
 
-            // Dibujar columna vertical
             let start_y = ((framebuffer.height as i32 - wall_height) / 2).max(0);
             let end_y = (start_y + wall_height).min(framebuffer.height as i32);
 
@@ -176,14 +162,12 @@ fn render_3d_view(player: &Player, maze: &Maze, framebuffer: &mut Framebuffer) {
                 }
             }
 
-            // Dibujar cielo (negro/gris oscuro)
             for y in 0..start_y {
                 if y >= 0 {
                     framebuffer.set_pixel(x, y as usize, Color::new(10, 10, 15, 255));
                 }
             }
 
-            // Dibujar piso (negro profundo)
             for y in end_y..framebuffer.height as i32 {
                 if y >= 0 && y < framebuffer.height as i32 {
                     framebuffer.set_pixel(x, y as usize, Color::new(15, 15, 20, 255));
@@ -499,40 +483,112 @@ fn draw_win_screen(d: &mut RaylibDrawHandle, timer: f32) {
     }
 }
 
-fn draw_hud(_d: &mut RaylibDrawHandle, _player_pos: Vector2) {
-    // Espacio para HUD futuro (minimap, etc)
+fn draw_hud(d: &mut RaylibDrawHandle, player: &Player, maze: &Maze, entity: &Entity) {
+    // Minimap en esquina superior derecha
+    let minimap_size = 150;
+    let minimap_x = SCREEN_WIDTH - minimap_size - 10;
+    let minimap_y = 40; // Debajo del FPS
+    let cell_size = minimap_size / maze.width.max(maze.height) as i32;
+
+    // Fondo semi-transparente
+    d.draw_rectangle(
+        minimap_x - 5,
+        minimap_y - 5,
+        minimap_size + 10,
+        minimap_size + 10,
+        Color::new(0, 0, 0, 180),
+    );
+
+    // Dibujar borde
+    d.draw_rectangle_lines(
+        minimap_x - 5,
+        minimap_y - 5,
+        minimap_size + 10,
+        minimap_size + 10,
+        Color::new(0, 150, 0, 255),
+    );
+
+    // Dibujar celdas del laberinto
+    for y in 0..maze.height {
+        for x in 0..maze.width {
+            let px = minimap_x + (x as i32) * cell_size;
+            let py = minimap_y + (y as i32) * cell_size;
+
+            let color = match maze.get_cell(x as i32, y as i32) {
+                Some(maze::Cell::Empty) => Color::new(20, 20, 20, 255),
+                Some(_) => Color::new(60, 60, 60, 255), // Paredes en gris
+                None => Color::BLACK,
+            };
+
+            d.draw_rectangle(px, py, cell_size, cell_size, color);
+        }
+    }
+
+    // Dibujar entidad (punto rojo)
+    let entity_x = minimap_x + (entity.pos.x * cell_size as f32) as i32;
+    let entity_y = minimap_y + (entity.pos.y * cell_size as f32) as i32;
+    d.draw_circle(entity_x, entity_y, 3.0, Color::new(200, 50, 50, 255));
+
+    // Dibujar jugador (punto verde con dirección)
+    let player_x = minimap_x + (player.pos.x * cell_size as f32) as i32;
+    let player_y = minimap_y + (player.pos.y * cell_size as f32) as i32;
+    d.draw_circle(player_x, player_y, 4.0, Color::new(0, 255, 0, 255));
+
+    // Línea de dirección del jugador
+    let dir_length = 8.0;
+    let end_x = player_x + (player.angle.cos() * dir_length) as i32;
+    let end_y = player_y + (player.angle.sin() * dir_length) as i32;
+    d.draw_line(player_x, player_y, end_x, end_y, Color::new(0, 255, 0, 255));
+
+    // Etiqueta
+    d.draw_text("MAP", minimap_x, minimap_y - 20, 16, Color::new(0, 200, 0, 255));
 }
 
 fn find_entity_position(maze: &Maze, player_x: f32, player_y: f32) -> (f32, f32) {
-    // Encontrar una posición válida alejada del jugador
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Recopilar todas las posiciones válidas alejadas del jugador
+    let mut valid_positions = Vec::new();
+
     for y in 0..maze.height {
         for x in 0..maze.width {
             if let Some(maze::Cell::Empty) = maze.get_cell(x as i32, y as i32) {
                 let entity_x = x as f32 + 0.5;
                 let entity_y = y as f32 + 0.5;
 
-                // Verificar que esté lejos del jugador
+                // Verificar que esté lejos del jugador (mínimo 5 unidades)
                 let dx = entity_x - player_x;
                 let dy = entity_y - player_y;
                 let distance = (dx * dx + dy * dy).sqrt();
 
                 if distance > 5.0 {
-                    return (entity_x, entity_y);
+                    valid_positions.push((entity_x, entity_y));
                 }
             }
         }
     }
-    // Fallback
-    (player_x + 5.0, player_y + 5.0)
+
+    // Elegir una posición aleatoria de las válidas
+    if !valid_positions.is_empty() {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as usize;
+        let index = seed % valid_positions.len();
+        valid_positions[index]
+    } else {
+        // Fallback si no hay posiciones válidas
+        (player_x + 5.0, player_y + 5.0)
+    }
 }
 
-fn render_entity(player: &Player, entity: &Entity, framebuffer: &mut Framebuffer) {
+fn render_entity(player: &Player, entity: &Entity, framebuffer: &mut Framebuffer, maze: &Maze) {
     // Calcular vector desde jugador a entidad
     let dx = entity.pos.x - player.pos.x;
     let dy = entity.pos.y - player.pos.y;
     let distance = (dx * dx + dy * dy).sqrt();
 
-    // No renderizar si está muy lejos
+    // No renderizar si está muy lejos o muy cerca
     if distance > MAX_RAY_DISTANCE || distance < 0.5 {
         return;
     }
@@ -555,6 +611,15 @@ fn render_entity(player: &Player, entity: &Entity, framebuffer: &mut Framebuffer
         return;
     }
 
+    // OCLUSIÓN: Verificar si hay una pared entre el jugador y la entidad
+    let hit = cast_ray::cast_ray(player.pos, entity_angle, maze, MAX_RAY_DISTANCE);
+
+    // Si el rayo choca con una pared ANTES de llegar a la entidad, no renderizarla
+    if hit.hit && hit.distance < distance - 0.3 {
+        // Hay una pared bloqueando la vista
+        return;
+    }
+
     // Calcular posición en pantalla
     let screen_x = ((relative_angle + half_fov) / player.fov * framebuffer.width as f32) as i32;
 
@@ -565,8 +630,9 @@ fn render_entity(player: &Player, entity: &Entity, framebuffer: &mut Framebuffer
     let start_y = (framebuffer.height as i32 - sprite_height) / 2;
     let start_x = screen_x - sprite_width / 2;
 
-    // Color rojo semi-transparente (fantasmal)
-    let entity_color = Color::new(200, 50, 50, 150);
+    // Color rojo más oscuro y menos transparente para mejor visibilidad
+    let base_alpha = 200;
+    let entity_color = Color::new(200, 50, 50, base_alpha);
 
     // Dibujar círculo/esfera simple
     for y in 0..sprite_height {

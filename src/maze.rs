@@ -69,7 +69,7 @@ impl Maze {
         match self.get_cell(ix, iy) {
             Some(Cell::Empty) => false,
             Some(_) => true,
-            None => true, // Fuera del mapa es pared
+            None => true,
         }
     }
 }
