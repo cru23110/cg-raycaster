@@ -5,6 +5,7 @@ mod line;
 mod cast_ray;
 mod post_fx;
 mod audio;
+mod entity;
 
 use raylib::prelude::*;
 use std::f32::consts::PI;
@@ -14,6 +15,7 @@ use maze::Maze;
 use player::Player;
 use post_fx::PostFX;
 use audio::AudioSystem;
+use entity::Entity;
 
 const SCREEN_WIDTH: i32 = 640;
 const SCREEN_HEIGHT: i32 = 480;
@@ -48,12 +50,17 @@ fn main() {
     let (start_x, start_y) = find_start_position(&maze);
     let mut player = Player::new(start_x, start_y, 0.0);
 
+    // Crear entidad en posición diferente al jugador
+    let (entity_x, entity_y) = find_entity_position(&maze, start_x, start_y);
+    let mut entity = Entity::new(entity_x, entity_y);
+
     let mut framebuffer = Framebuffer::new(SCREEN_WIDTH as usize, SCREEN_HEIGHT as usize);
     let mut post_fx = PostFX::new();
     let mut audio_system = AudioSystem::new();
 
     let mut game_state = GameState::Menu;
     let mut win_timer = 0.0;
+    let mut music_started = false;
 
     while !rl.window_should_close() {
         let delta = rl.get_frame_time();
@@ -62,11 +69,21 @@ fn main() {
             GameState::Menu => {
                 if rl.is_key_pressed(KeyboardKey::KEY_ENTER) {
                     game_state = GameState::Playing;
+                    if !music_started {
+                        audio_system.start_music();
+                        music_started = true;
+                    }
                 }
             }
             GameState::Playing => {
                 player.update(&maze, &rl, delta);
-                audio_system.update(delta);
+                entity.update(&maze, delta);
+
+                // Calcular distancia entre jugador y entidad
+                let distance = entity.distance_to(player.pos);
+
+                let time = rl.get_time() as f32;
+                audio_system.update(delta, distance, time);
                 post_fx.update(delta);
 
                 // Verificar condición de victoria (simplemente salir)
@@ -97,6 +114,7 @@ fn main() {
             }
             GameState::Playing => {
                 render_3d_view(&player, &maze, &mut framebuffer);
+                render_entity(&player, &entity, &mut framebuffer);
                 // post_fx::apply_effects(&mut framebuffer, &post_fx); // Temporalmente desactivado para mejor FPS
                 framebuffer.render(&mut d, &thread);
                 draw_hud(&mut d, player.pos);
@@ -483,4 +501,91 @@ fn draw_win_screen(d: &mut RaylibDrawHandle, timer: f32) {
 
 fn draw_hud(_d: &mut RaylibDrawHandle, _player_pos: Vector2) {
     // Espacio para HUD futuro (minimap, etc)
+}
+
+fn find_entity_position(maze: &Maze, player_x: f32, player_y: f32) -> (f32, f32) {
+    // Encontrar una posición válida alejada del jugador
+    for y in 0..maze.height {
+        for x in 0..maze.width {
+            if let Some(maze::Cell::Empty) = maze.get_cell(x as i32, y as i32) {
+                let entity_x = x as f32 + 0.5;
+                let entity_y = y as f32 + 0.5;
+
+                // Verificar que esté lejos del jugador
+                let dx = entity_x - player_x;
+                let dy = entity_y - player_y;
+                let distance = (dx * dx + dy * dy).sqrt();
+
+                if distance > 5.0 {
+                    return (entity_x, entity_y);
+                }
+            }
+        }
+    }
+    // Fallback
+    (player_x + 5.0, player_y + 5.0)
+}
+
+fn render_entity(player: &Player, entity: &Entity, framebuffer: &mut Framebuffer) {
+    // Calcular vector desde jugador a entidad
+    let dx = entity.pos.x - player.pos.x;
+    let dy = entity.pos.y - player.pos.y;
+    let distance = (dx * dx + dy * dy).sqrt();
+
+    // No renderizar si está muy lejos
+    if distance > MAX_RAY_DISTANCE || distance < 0.5 {
+        return;
+    }
+
+    // Calcular ángulo de la entidad respecto al jugador
+    let entity_angle = dy.atan2(dx);
+    let mut relative_angle = entity_angle - player.angle;
+
+    // Normalizar ángulo a [-PI, PI]
+    while relative_angle > PI {
+        relative_angle -= 2.0 * PI;
+    }
+    while relative_angle < -PI {
+        relative_angle += 2.0 * PI;
+    }
+
+    // Solo renderizar si está en el FOV
+    let half_fov = player.fov / 2.0;
+    if relative_angle < -half_fov || relative_angle > half_fov {
+        return;
+    }
+
+    // Calcular posición en pantalla
+    let screen_x = ((relative_angle + half_fov) / player.fov * framebuffer.width as f32) as i32;
+
+    // Calcular tamaño del sprite basado en distancia
+    let sprite_height = ((framebuffer.height as f32 / distance) * 1.5) as i32;
+    let sprite_width = sprite_height / 2;
+
+    let start_y = (framebuffer.height as i32 - sprite_height) / 2;
+    let start_x = screen_x - sprite_width / 2;
+
+    // Color rojo semi-transparente (fantasmal)
+    let entity_color = Color::new(200, 50, 50, 150);
+
+    // Dibujar círculo/esfera simple
+    for y in 0..sprite_height {
+        for x in 0..sprite_width {
+            let px = start_x + x;
+            let py = start_y + y;
+
+            if px >= 0 && px < framebuffer.width as i32 && py >= 0 && py < framebuffer.height as i32 {
+                // Dibujar forma circular
+                let cx = x as f32 - sprite_width as f32 / 2.0;
+                let cy = y as f32 - sprite_height as f32 / 2.0;
+                let circle_dist = (cx * cx / (sprite_width as f32 / 2.0).powi(2)
+                    + cy * cy / (sprite_height as f32 / 2.0).powi(2))
+                    .sqrt();
+
+                if circle_dist <= 1.0 {
+                    framebuffer.set_pixel(px as usize, py as usize, entity_color);
+                }
+            }
+        }
+    }
 }
