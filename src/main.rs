@@ -1,0 +1,486 @@
+mod framebuffer;
+mod maze;
+mod player;
+mod line;
+mod cast_ray;
+mod post_fx;
+mod audio;
+
+use raylib::prelude::*;
+use std::f32::consts::PI;
+
+use framebuffer::Framebuffer;
+use maze::Maze;
+use player::Player;
+use post_fx::PostFX;
+use audio::AudioSystem;
+
+const SCREEN_WIDTH: i32 = 1024;
+const SCREEN_HEIGHT: i32 = 768;
+const MAX_RAY_DISTANCE: f32 = 50.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GameState {
+    Menu,
+    Playing,
+    Win,
+}
+
+fn main() {
+    let (mut rl, thread) = raylib::init()
+        .size(SCREEN_WIDTH, SCREEN_HEIGHT)
+        .title("Raycaster - Analog Horror")
+        .build();
+
+    rl.set_target_fps(60);
+
+    // Intentar cargar maze.txt
+    let maze = match Maze::load_from_file("maze.txt") {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Error loading maze: {}", e);
+            // Crear maze de prueba si no existe
+            create_test_maze()
+        }
+    };
+
+    // Encontrar posición inicial válida
+    let (start_x, start_y) = find_start_position(&maze);
+    let mut player = Player::new(start_x, start_y, 0.0);
+
+    let mut framebuffer = Framebuffer::new(SCREEN_WIDTH as usize, SCREEN_HEIGHT as usize);
+    let mut post_fx = PostFX::new();
+    let mut audio_system = AudioSystem::new();
+
+    let mut game_state = GameState::Menu;
+    let mut win_timer = 0.0;
+
+    while !rl.window_should_close() {
+        let delta = rl.get_frame_time();
+
+        match game_state {
+            GameState::Menu => {
+                if rl.is_key_pressed(KeyboardKey::KEY_ENTER) {
+                    game_state = GameState::Playing;
+                }
+            }
+            GameState::Playing => {
+                player.update(&maze, &rl);
+                audio_system.update(delta);
+                post_fx.update(delta);
+
+                // Verificar condición de victoria (simplemente salir)
+                if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+                    game_state = GameState::Win;
+                    win_timer = 0.0;
+                }
+            }
+            GameState::Win => {
+                win_timer += delta;
+                if rl.is_key_pressed(KeyboardKey::KEY_ENTER)
+                    || win_timer > 3.0
+                    || rl.is_key_pressed(KeyboardKey::KEY_ESCAPE)
+                {
+                    game_state = GameState::Menu;
+                    player = Player::new(start_x, start_y, 0.0);
+                }
+            }
+        }
+
+        let mut d = rl.begin_drawing(&thread);
+
+        d.clear_background(Color::BLACK);
+
+        match game_state {
+            GameState::Menu => {
+                draw_menu(&mut d);
+            }
+            GameState::Playing => {
+                render_3d_view(&player, &maze, &mut framebuffer);
+                post_fx::apply_effects(&mut framebuffer, &post_fx);
+                framebuffer.render(&mut d);
+                draw_hud(&mut d, player.pos);
+            }
+            GameState::Win => {
+                draw_win_screen(&mut d, win_timer);
+            }
+        }
+
+        // Dibujar FPS
+        d.draw_text(
+            &format!("FPS: {}", d.get_fps()),
+            10,
+            10,
+            20,
+            Color::GREEN,
+        );
+    }
+}
+
+fn render_3d_view(player: &Player, maze: &Maze, framebuffer: &mut Framebuffer) {
+    framebuffer.clear(Color::new(20, 20, 25, 255)); // Fondo oscuro
+
+    let fov = player.fov;
+    let start_angle = player.angle - fov / 2.0;
+
+    for x in 0..framebuffer.width {
+        let ray_angle = start_angle + (x as f32 / framebuffer.width as f32) * fov;
+
+        // Lanzar rayo
+        let hit = cast_ray::cast_ray(player.pos, ray_angle, maze, MAX_RAY_DISTANCE);
+
+        if hit.hit {
+            // Corregir distancia para evitar efecto fisheye
+            let corrected_distance = hit.distance * (ray_angle - player.angle).cos();
+
+            // Calcular altura de pared
+            let wall_height = if corrected_distance > 0.1 {
+                (framebuffer.height as f32 / corrected_distance) as i32
+            } else {
+                framebuffer.height as i32
+            };
+
+            // Calcular color basado en tipo de pared
+            let color = get_wall_color(hit.wall_type);
+
+            // Aplicar iluminación por distancia
+            let distance_factor = (MAX_RAY_DISTANCE - corrected_distance.min(MAX_RAY_DISTANCE))
+                / MAX_RAY_DISTANCE;
+            let lit_color = apply_distance_lighting(color, distance_factor);
+
+            // Dibujar columna vertical
+            let start_y = ((framebuffer.height as i32 - wall_height) / 2).max(0);
+            let end_y = (start_y + wall_height).min(framebuffer.height as i32);
+
+            for y in start_y..end_y {
+                if y >= 0 && y < framebuffer.height as i32 {
+                    framebuffer.set_pixel(x, y as usize, lit_color);
+                }
+            }
+
+            // Dibujar cielo (negro/gris oscuro)
+            for y in 0..start_y {
+                if y >= 0 {
+                    framebuffer.set_pixel(x, y as usize, Color::new(10, 10, 15, 255));
+                }
+            }
+
+            // Dibujar piso (negro profundo)
+            for y in end_y..framebuffer.height as i32 {
+                if y >= 0 && y < framebuffer.height as i32 {
+                    framebuffer.set_pixel(x, y as usize, Color::new(15, 15, 20, 255));
+                }
+            }
+        }
+    }
+}
+
+fn get_wall_color(wall_type: maze::Cell) -> Color {
+    use maze::Cell;
+    match wall_type {
+        Cell::WallP => Color::new(139, 69, 69, 255), // Marrón oscuro
+        Cell::WallG => Color::new(85, 107, 47, 255), // Verde oscuro
+        Cell::WallPipe => Color::new(70, 130, 180, 255), // Azul acero
+        Cell::WallPlus => Color::new(128, 128, 0, 255), // Olivio
+        Cell::WallMinus => Color::new(101, 67, 33, 255), // Marrón rojizo
+        Cell::Empty => Color::BLACK,
+    }
+}
+
+fn apply_distance_lighting(color: Color, factor: f32) -> Color {
+    let factor = factor.clamp(0.2, 1.0); // Mínimo 20% de brillo
+    Color::new(
+        ((color.r as f32) * factor) as u8,
+        ((color.g as f32) * factor) as u8,
+        ((color.b as f32) * factor) as u8,
+        color.a,
+    )
+}
+
+fn find_start_position(maze: &Maze) -> (f32, f32) {
+    for y in 0..maze.height {
+        for x in 0..maze.width {
+            if let Some(maze::Cell::Empty) = maze.get_cell(x as i32, y as i32) {
+                return (x as f32 + 0.5, y as f32 + 0.5);
+            }
+        }
+    }
+    (1.5, 1.5)
+}
+
+fn create_test_maze() -> Maze {
+    let data = vec![
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+        ],
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::WallG,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::WallP,
+        ],
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::Empty,
+            maze::Cell::WallPipe,
+            maze::Cell::Empty,
+            maze::Cell::WallG,
+            maze::Cell::Empty,
+            maze::Cell::WallPlus,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::WallP,
+        ],
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::WallP,
+        ],
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::Empty,
+            maze::Cell::WallMinus,
+            maze::Cell::Empty,
+            maze::Cell::Empty,
+            maze::Cell::WallG,
+            maze::Cell::Empty,
+            maze::Cell::WallPipe,
+            maze::Cell::Empty,
+            maze::Cell::WallP,
+        ],
+        vec![
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+            maze::Cell::WallP,
+        ],
+    ];
+
+    Maze {
+        width: 10,
+        height: 6,
+        data,
+    }
+}
+
+fn draw_menu(d: &mut RaylibDrawHandle) {
+    d.clear_background(Color::BLACK);
+
+    let time = d.get_time() as f32;
+
+    // Efecto de parpadeo sinusoidal
+    let flicker = ((time * 4.0).sin() * 0.5 + 0.5) > 0.5;
+    let title_color = if flicker {
+        Color::new(0, 255, 0, 255)
+    } else {
+        Color::new(0, 180, 0, 200)
+    };
+
+    // Dibujar título con efecto glitch ocasional
+    let glitch_offset = if ((time * 10.0) as i32 % 50) > 40 {
+        (((time * 200.0) as i32) % 5) - 2
+    } else {
+        0
+    };
+
+    let title = "RAYCASTER";
+    let title_width = title.len() as i32 * 20;
+    let title_x = (SCREEN_WIDTH - title_width) / 2;
+    let title_y = SCREEN_HEIGHT / 2 - 100;
+
+    // Dibujar título principal
+    d.draw_text(title, title_x, title_y, 40, title_color);
+
+    // Dibujar glitch del título
+    if glitch_offset != 0 {
+        d.draw_text(
+            title,
+            title_x + glitch_offset,
+            title_y + 2,
+            40,
+            Color::new(255, 0, 0, 100),
+        );
+    }
+
+    // Línea de escaneo horizontal
+    for y in (0..SCREEN_HEIGHT).step_by(3) {
+        d.draw_line(0, y, SCREEN_WIDTH, y, Color::new(0, 0, 0, 50));
+    }
+
+    // Subtítulo con timestamp corrupto
+    let subtitle = "FOUND FOOTAGE - DATE: [█ ██ ██]";
+    let subtitle_width = subtitle.len() as i32 * 8;
+    d.draw_text(
+        subtitle,
+        (SCREEN_WIDTH - subtitle_width) / 2,
+        SCREEN_HEIGHT / 2 - 20,
+        16,
+        Color::new(100, 100, 100, 200),
+    );
+
+    // Instrucción con parpadeo
+    let instruction = "PRESS ENTER TO START";
+    let instruction_width = instruction.len() as i32 * 10;
+    let instr_color = if flicker {
+        Color::new(0, 255, 0, 255)
+    } else {
+        Color::new(0, 150, 0, 150)
+    };
+    d.draw_text(
+        instruction,
+        (SCREEN_WIDTH - instruction_width) / 2,
+        SCREEN_HEIGHT / 2 + 40,
+        20,
+        instr_color,
+    );
+
+    // Texto adicional
+    let warning = "WARNING: ANALOG HORROR CONTENT";
+    let warning_width = warning.len() as i32 * 6;
+    d.draw_text(
+        warning,
+        (SCREEN_WIDTH - warning_width) / 2,
+        SCREEN_HEIGHT / 2 + 100,
+        12,
+        Color::new(200, 50, 50, 150),
+    );
+
+    // Ruido VHS - barras de estática
+    for i in 0..50 {
+        let noise_y = (((time * 50.0 + i as f32) as i32) % SCREEN_HEIGHT);
+        let noise_x = (i * 20) % SCREEN_WIDTH;
+        let noise_width = 30 + ((time as i32 + i as i32) % 20);
+        d.draw_rectangle(
+            noise_x,
+            noise_y,
+            noise_width,
+            2,
+            Color::new(255, 255, 255, ((100.0 * (time * 5.0).sin()) as u8).saturating_add(50)),
+        );
+    }
+
+    // Puntos de interferencia aleatoria
+    for i in 0..30 {
+        let x = ((i as i32 * 137 + (time as i32 * 17)) % SCREEN_WIDTH);
+        let y = ((i as i32 * 211 + (time as i32 * 23)) % SCREEN_HEIGHT);
+        let alpha = ((200.0 + 55.0 * (time * 3.0 + i as f32).sin()) as u8);
+        d.draw_pixel(x, y, Color::new(255, 255, 255, alpha));
+    }
+}
+
+fn draw_win_screen(d: &mut RaylibDrawHandle, timer: f32) {
+    let time = d.get_time() as f32;
+    let intensity = (timer * 2.0).min(1.0); // Fade in
+
+    d.clear_background(Color::BLACK);
+
+    // Efecto de estática incrementando
+    let static_intensity = 0.5 + timer * 0.3;
+    for i in 0..(50 + (timer as i32 * 20).max(0)) {
+        let x = ((i as i32 * 37 + (time as i32 * 50)) % SCREEN_WIDTH);
+        let y = ((i as i32 * 73 + (time as i32 * 73)) % SCREEN_HEIGHT);
+        let alpha = ((200.0 * static_intensity).min(255.0) as u8);
+        d.draw_pixel(x, y, Color::new(255, 255, 255, alpha));
+    }
+
+    // Líneas de escaneo
+    for y in (0..SCREEN_HEIGHT).step_by(2) {
+        d.draw_line(
+            0,
+            y,
+            SCREEN_WIDTH,
+            y,
+            Color::new(0, 0, 0, ((100.0 * intensity) as u8)),
+        );
+    }
+
+    let title = "FOOTAGE ENDS";
+    let title_width = title.len() as i32 * 16;
+    d.draw_text(
+        title,
+        (SCREEN_WIDTH - title_width) / 2,
+        SCREEN_HEIGHT / 2 - 80,
+        40,
+        Color::new(
+            255,
+            ((100.0 * intensity) as u8),
+            ((100.0 * intensity) as u8),
+            255,
+        ),
+    );
+
+    let subtitle = "YOU ESCAPED";
+    let subtitle_width = subtitle.len() as i32 * 12;
+    d.draw_text(
+        subtitle,
+        (SCREEN_WIDTH - subtitle_width) / 2,
+        SCREEN_HEIGHT / 2 - 20,
+        32,
+        Color::new(0, 255, 0, ((255.0 * intensity) as u8)),
+    );
+
+    // Timestamp corrupto
+    let timestamp = "TIME: [████] RECORDING: ENDED";
+    let ts_width = timestamp.len() as i32 * 6;
+    d.draw_text(
+        timestamp,
+        (SCREEN_WIDTH - ts_width) / 2,
+        SCREEN_HEIGHT / 2 + 30,
+        12,
+        Color::new(100, 100, 100, ((150.0 * intensity) as u8)),
+    );
+
+    let instruction = "PRESS ENTER TO RETURN";
+    let instruction_width = instruction.len() as i32 * 8;
+    d.draw_text(
+        instruction,
+        (SCREEN_WIDTH - instruction_width) / 2,
+        SCREEN_HEIGHT / 2 + 80,
+        16,
+        Color::new(0, 200, 0, ((200.0 * intensity) as u8)),
+    );
+
+    // Fundido a blanco en los últimos segundos
+    if timer > 2.0 {
+        let fade = ((timer - 2.0) * 0.5).min(1.0);
+        d.draw_rectangle(
+            0,
+            0,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            Color::new(255, 255, 255, (fade * 100.0) as u8),
+        );
+    }
+}
+
+fn draw_hud(_d: &mut RaylibDrawHandle, _player_pos: Vector2) {
+    // Espacio para HUD futuro (minimap, etc)
+}
