@@ -43,12 +43,21 @@ impl Framebuffer {
         Color::BLACK
     }
 
-    pub fn render(&self, draw: &mut RaylibDrawHandle) {
-        for y in 0..self.height {
-            for x in 0..self.width {
+    pub fn render(&self, draw: &mut RaylibDrawHandle, _thread: &RaylibThread) {
+        // Renderizar usando rectángulos (más rápido que píxeles individuales)
+        let pixel_size = 1; // Tamaño de cada "pixel" renderizado
+
+        for y in (0..self.height).step_by(pixel_size) {
+            for x in (0..self.width).step_by(pixel_size) {
                 let index = y * self.width + x;
                 if index < self.buffer.len() {
-                    draw.draw_pixel(x as i32, y as i32, self.buffer[index]);
+                    draw.draw_rectangle(
+                        (x as i32),
+                        (y as i32),
+                        pixel_size as i32,
+                        pixel_size as i32,
+                        self.buffer[index]
+                    );
                 }
             }
         }

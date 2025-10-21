@@ -15,9 +15,9 @@ use player::Player;
 use post_fx::PostFX;
 use audio::AudioSystem;
 
-const SCREEN_WIDTH: i32 = 1024;
-const SCREEN_HEIGHT: i32 = 768;
-const MAX_RAY_DISTANCE: f32 = 50.0;
+const SCREEN_WIDTH: i32 = 640;
+const SCREEN_HEIGHT: i32 = 480;
+const MAX_RAY_DISTANCE: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum GameState {
@@ -65,7 +65,7 @@ fn main() {
                 }
             }
             GameState::Playing => {
-                player.update(&maze, &rl);
+                player.update(&maze, &rl, delta);
                 audio_system.update(delta);
                 post_fx.update(delta);
 
@@ -97,8 +97,8 @@ fn main() {
             }
             GameState::Playing => {
                 render_3d_view(&player, &maze, &mut framebuffer);
-                post_fx::apply_effects(&mut framebuffer, &post_fx);
-                framebuffer.render(&mut d);
+                // post_fx::apply_effects(&mut framebuffer, &post_fx); // Temporalmente desactivado para mejor FPS
+                framebuffer.render(&mut d, &thread);
                 draw_hud(&mut d, player.pos);
             }
             GameState::Win => {
